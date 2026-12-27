@@ -1,24 +1,34 @@
 import os
 import smtplib
+import urllib.request
 from email.message import EmailMessage
 import feedparser
 from google import genai
 
-# 1. Pull latest headlines from free RSS feeds
 FEEDS = [
     "https://techcrunch.com/category/artificial-intelligence/feed/",
     "https://huggingface.co/blog/feed.xml",
 ]
 
+print("1/3 Fetching feeds...", flush=True)
 articles = []
 for url in FEEDS:
-    feed = feedparser.parse(url)
-    for entry in feed.entries[:4]:
-        articles.append(f"- {entry.title}\n  {entry.link}")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            feed = feedparser.parse(resp.read())
+        print(f"  OK: {url} ({len(feed.entries)} entries)", flush=True)
+        for entry in feed.entries[:4]:
+            articles.append(f"- {entry.title}\n  {entry.link}")
+    except Exception as exc:
+        print(f"  SKIP {url}: {exc}", flush=True)
+
+if not articles:
+    raise RuntimeError("No RSS articles fetched.")
 
 news_text = "\n".join(articles)
 
-# 2. Summarize with Gemini (reads GEMINI_API_KEY automatically)
+print("2/3 Calling Gemini...", flush=True)
 client = genai.Client()
 prompt = f"""
 Turn these AI news headlines into a short, clean morning email brief.
@@ -27,26 +37,21 @@ Use plain text formatting (no markdown asterisks or # headings).
 
 {news_text}
 """
-
 interaction = client.interactions.create(
     model="gemini-4-hydrogen",
     input=prompt,
 )
 email_body = interaction.output_text
 
-# 3. Send via Gmail SMTP (built into Python — no extra packages needed)
-sender_email = os.environ["SENDER_EMAIL"]
-app_password = os.environ["GMAIL_APP_PASSWORD"]
-recipient_email = os.environ["RECIPIENT_EMAIL"]
-
+print("3/3 Sending email...", flush=True)
 msg = EmailMessage()
 msg["Subject"] = "Your Daily AI News Brief"
-msg["From"] = sender_email
-msg["To"] = recipient_email
+msg["From"] = os.environ["SENDER_EMAIL"]
+msg["To"] = os.environ["RECIPIENT_EMAIL"]
 msg.set_content(email_body)
 
-with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-    smtp.login(sender_email, app_password)
+with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
+    smtp.login(os.environ["SENDER_EMAIL"], os.environ["GMAIL_APP_PASSWORD"])
     smtp.send_message(msg)
 
-print("Email sent successfully!")
+print("Done!", flush=True)
