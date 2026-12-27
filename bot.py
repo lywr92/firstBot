@@ -19,49 +19,48 @@ for url in FEEDS:
             feed = feedparser.parse(resp.read())
         print(f"  OK: {url} ({len(feed.entries)} entries)", flush=True)
         for entry in feed.entries[:5]:
-            articles.append(f"- {entry.title}\n  {entry.link}")
+            articles.append((entry.title, entry.link))
     except Exception as exc:
         print(f"  SKIP {url}: {exc}", flush=True)
 
 if not articles:
     raise RuntimeError("No RSS articles fetched.")
 
-news_text = "\n".join(articles)
+news_text = "\n".join(f"- {title}\n  {link}" for title, link in articles)
 
 print("2/3 Calling Gemini...", flush=True)
 api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-if not api_key:
-    raise RuntimeError("GEMINI_API_KEY is missing or empty.")
-
-client = genai.Client(
-    api_key=api_key,
-    http_options=types.HttpOptions(timeout=30),
-)
-
-prompt = f"""
-Turn these AI news headlines into a short, clean morning email brief.
-Pick the 5 most interesting ones, write a 1-sentence takeaway for each, and include the exact link.
-Use plain text formatting (no markdown asterisks or # headings).
-
-{news_text}
-"""
-
 email_body = None
-for model_name in ("gemini-4-hydrogen", "gemini-3.8-flash"):
-    try:
-        print(f"  Trying {model_name}...", flush=True)
-        interaction = client.interactions.create(
-            model=model_name,
-            input=prompt,
-        )
-        email_body = interaction.output_text
-        if email_body:
-            break
-    except Exception as exc:
-        print(f"  {model_name} failed: {exc}", flush=True)
+
+if api_key:
+    # 120s timeout in milliseconds (120_000) avoids premature 30s client cutoffs
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=120_000),
+    )
+    prompt = (
+        "Turn these AI news headlines into a short, clean morning email brief. "
+        "Pick the 5 most interesting ones, write a 1-sentence takeaway for each, "
+        "and include the exact link. Plain text only (no * or #).\n\n"
+        f"{news_text}"
+    )
+    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
+        try:
+            print(f"  Trying {model_name}...", flush=True)
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+            )
+            if resp and resp.text:
+                email_body = resp.text
+                print(f"  Success with {model_name}", flush=True)
+                break
+        except Exception as exc:
+            print(f"  {model_name} failed: {exc}", flush=True)
 
 if not email_body:
-    raise RuntimeError("All Gemini model calls failed.")
+    print("  Falling back to raw headlines digest so email still sends.", flush=True)
+    email_body = "AI News Brief (fallback digest - Gemini timed out):\n\n" + news_text
 
 print("3/3 Sending email...", flush=True)
 msg = EmailMessage()
